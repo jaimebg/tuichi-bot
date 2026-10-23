@@ -14,6 +14,9 @@ export class EventSubClient {
     this._subscriptions = new Map();
     this.socketUrl = 'wss://eventsub.wss.twitch.tv/ws';
     this.ws = null;
+    // Previous socket kept alive during a session_reconnect migration until
+    // the new socket receives session_welcome (Twitch then closes it itself).
+    this._retiringWs = null;
     this.started = false;
     this.broadcasterId = null;
     this.sessionId = null;
@@ -67,7 +70,14 @@ export class EventSubClient {
     this.currentReconnectDelay = this.reconnectBaseMs;
     this._clearKeepaliveTimer();
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-    if (this.ws) { try { this.ws.terminate(); } catch { /* ignore */ } this.ws = null; }
+    this._terminateSockets();
+  }
+
+  _terminateSockets() {
+    for (const key of ['ws', '_retiringWs']) {
+      const sock = this[key];
+      if (sock) { try { sock.terminate(); } catch { /* ignore */ } this[key] = null; }
+    }
   }
 
   async _ensureBroadcasterId() {
@@ -88,17 +98,28 @@ export class EventSubClient {
     return url;
   }
 
-  _connect(url = null) {
+  /**
+   * @param {string|null} url
+   * @param {{ migrate?: boolean }} [opts] migrate: keep the current socket open
+   *   (session_reconnect) instead of terminating it before dialing.
+   */
+  _connect(url = null, { migrate = false } = {}) {
     if (!this.started || !this.broadcasterId) return;
-    if (this.ws) { try { this.ws.terminate(); } catch { /* ignore */ } this.ws = null; }
+    if (migrate && this.ws) {
+      if (this._retiringWs) { try { this._retiringWs.terminate(); } catch { /* ignore */ } }
+      this._retiringWs = this.ws;
+      this.ws = null;
+    } else {
+      this._terminateSockets();
+    }
     const targetUrl = url || this._takeTargetUrl();
     log('info', `Connecting to Twitch EventSub at ${targetUrl}`);
-    const ws = new WebSocket(targetUrl);
+    const ws = this._createSocket(targetUrl);
     this.ws = ws;
 
     ws.on('open', () => this._handleSocketOpen());
-    ws.on('message', (data) => this._handleMessage(data));
-    ws.on('close', (code) => this._handleSocketClose(code));
+    ws.on('message', (data) => this._handleMessage(data, ws));
+    ws.on('close', (code) => this._handleSocketClose(code, ws));
     ws.on('error', (err) => {
       log('warn', `EventSub WebSocket error: ${err.message}`);
       if (err.code === 'ECONNREFUSED') log('warn', 'Connection refused - server may be temporarily unavailable');
@@ -106,13 +127,24 @@ export class EventSubClient {
     });
   }
 
+  /** Seam for tests: everything that dials Twitch goes through here. */
+  _createSocket(url) { return new WebSocket(url); }
+
   _handleSocketOpen() {
     // The reconnect backoff is reset only once subscriptions succeed: a socket
     // that opens but then fails to subscribe must not re-dial every 5s.
     log('info', 'Connected to Twitch EventSub WebSocket.');
   }
 
-  _handleSocketClose(code) {
+  _handleSocketClose(code, ws = this.ws) {
+    if (ws !== this.ws) {
+      // A socket we already replaced (session_reconnect migration) or a stale
+      // one closing late. Tearing down state here used to orphan the live
+      // socket and force a full re-subscribe on every Twitch-initiated reconnect.
+      if (ws === this._retiringWs) this._retiringWs = null;
+      log('debug', `EventSub superseded socket closed (code ${code ?? 0}); ignoring.`);
+      return;
+    }
     this._clearKeepaliveTimer();
     this.ws = null;
     this._setConnected(false);
@@ -127,13 +159,15 @@ export class EventSubClient {
     this._scheduleReconnect(is429);
   }
 
-  _handleMessage(message) {
+  _handleMessage(message, ws = this.ws) {
+    if (ws !== this.ws && ws !== this._retiringWs) return;
     const text = typeof message === 'string' ? message : message.toString('utf8');
     let parsed;
     try { parsed = JSON.parse(text); } catch { return; }
 
     switch (parsed.metadata?.message_type) {
       case 'session_welcome':
+        if (ws !== this.ws) return;
         this._handleSessionWelcome(parsed.payload?.session);
         break;
       case 'session_keepalive':
@@ -156,11 +190,24 @@ export class EventSubClient {
     if (!session) return;
     this.sessionId = session.id;
     this.reconnectUrl = null;
-    this._subscriptionsCreated = false;
-    this._pendingSubscriptions = false;
     this.keepaliveTimeoutMs = Number.isFinite(session.keepalive_timeout_seconds)
       ? session.keepalive_timeout_seconds * 1000 : 0;
     this._resetKeepaliveTimer();
+
+    const migrated = this._retiringWs !== null;
+    if (migrated) {
+      try { this._retiringWs.terminate(); } catch { /* ignore */ }
+      this._retiringWs = null;
+    }
+    if (migrated && this._subscriptionsCreated) {
+      // Twitch carries the subscriptions over to the new session.
+      log('info', `EventSub session migrated (${session.id}); subscriptions carried over.`);
+      this.currentReconnectDelay = this.reconnectBaseMs;
+      this._setConnected(true);
+      return;
+    }
+    this._subscriptionsCreated = false;
+    this._pendingSubscriptions = false;
     this._ensureSubscriptions();
   }
 
@@ -168,7 +215,9 @@ export class EventSubClient {
     if (!reconnectUrl) { this._scheduleReconnect(); return; }
     log('info', `EventSub session requested reconnect to ${reconnectUrl}`);
     this.reconnectUrl = reconnectUrl;
-    this._reconnect(true);
+    // Keep the current socket: it delivers events until the new one is welcomed.
+    this.currentReconnectDelay = this.reconnectBaseMs;
+    this._connect(null, { migrate: true });
   }
 
   _handleNotification(message) {
@@ -222,7 +271,7 @@ export class EventSubClient {
 
   _reconnect(immediate = false) {
     this._clearKeepaliveTimer();
-    if (this.ws) { try { this.ws.terminate(); } catch { /* ignore */ } this.ws = null; }
+    this._terminateSockets();
     if (!this.started) return;
     this._subscriptionsCreated = false;
     this._pendingSubscriptions = false;

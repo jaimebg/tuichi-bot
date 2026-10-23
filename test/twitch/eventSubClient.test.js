@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { EventSubClient } from '../../src/twitch/eventSubClient.js';
 
 // Minimal mock TwitchApi
@@ -237,5 +238,76 @@ describe('EventSubClient subscription auth', () => {
     assert.equal(client._subscriptionsCreated, false);
     assert.ok(client.currentReconnectDelay > firstDelay,
       `delay should grow (was ${firstDelay}, now ${client.currentReconnectDelay})`);
+  });
+});
+
+describe('EventSubClient session_reconnect migration', () => {
+  // Twitch protocol: on session_reconnect, open the new URL while keeping the
+  // old socket; the old session keeps delivering events until the new socket
+  // receives session_welcome, after which subscriptions are carried over and
+  // Twitch closes the old socket. Closing the old socket first invalidates the
+  // reconnect URL (4007) and forces a full re-subscribe with an event gap.
+  class FakeSocket extends EventEmitter {
+    constructor(url) { super(); this.url = url; this.readyState = 1; this.terminated = false; }
+    terminate() { this.terminated = true; this.readyState = 3; }
+    close() { this.terminate(); }
+  }
+
+  const msg = (type, payload) => JSON.stringify({ metadata: { message_type: type }, payload });
+  const welcome = (id) => msg('session_welcome', { session: { id, keepalive_timeout_seconds: 10 } });
+  const reconnect = (url) => msg('session_reconnect', { session: { reconnect_url: url } });
+  const NEW_URL = 'wss://cell-a.eventsub.wss.twitch.tv/ws?challenge=abc&id=xyz';
+
+  let client, sockets, ensureCalls;
+
+  beforeEach(() => {
+    client = new EventSubClient({
+      twitchApi: mockTwitchApi(), channelLogin: 'testchannel',
+      reconnectBaseMs: 100, maxReconnectMs: 1000, keepaliveGraceMs: 500
+    });
+    sockets = [];
+    ensureCalls = 0;
+    client._createSocket = (url) => { const s = new FakeSocket(url); sockets.push(s); return s; };
+    client._ensureSubscriptions = async () => { ensureCalls++; client._subscriptionsCreated = true; client._setConnected(true); };
+    client.started = true;
+    client.broadcasterId = '12345';
+    client._connect();
+    sockets[0].emit('message', welcome('s1'));
+  });
+
+  afterEach(async () => { await client.stop(); });
+
+  it('keeps the old socket open until the new session is welcomed, then closes it', () => {
+    sockets[0].emit('message', reconnect(NEW_URL));
+
+    assert.equal(sockets.length, 2, 'should have dialed the reconnect URL');
+    assert.equal(sockets[1].url, NEW_URL);
+    assert.equal(sockets[0].terminated, false, 'old socket must stay open until the new welcome');
+
+    sockets[1].emit('message', welcome('s2'));
+
+    assert.equal(sockets[0].terminated, true, 'old socket is closed once the new session is live');
+    assert.equal(client.ws, sockets[1]);
+    assert.equal(client.sessionId, 's2');
+  });
+
+  it('ignores the close of a superseded socket', async () => {
+    sockets[0].emit('message', reconnect(NEW_URL));
+    sockets[0].emit('close', 1006);
+    await new Promise((r) => setTimeout(r, 300));
+
+    assert.equal(client.ws, sockets[1], 'the new socket must not be dropped');
+    assert.equal(sockets.length, 2, 'no extra reconnect may be dialed');
+    assert.equal(client.reconnectTimer, null);
+  });
+
+  it('does not recreate subscriptions after a migrated welcome', () => {
+    assert.equal(ensureCalls, 1);
+    sockets[0].emit('message', reconnect(NEW_URL));
+    sockets[1].emit('message', welcome('s2'));
+
+    assert.equal(ensureCalls, 1, 'subscriptions are carried over by Twitch');
+    assert.equal(client._subscriptionsCreated, true);
+    assert.equal(client.isConnected(), true);
   });
 });
