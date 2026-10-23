@@ -216,3 +216,25 @@ describe('resolveResourcePath y loadResources (unidad, directorio fixture)', () 
     }
   });
 });
+
+describe('groq models', () => {
+  const baseEnv = {
+    TWITCH_USERNAME: 'mibot', TWITCH_CHANNEL: 'micanal',
+    TWITCH_API_TOKEN: 'x', TWITCH_REFRESH_TOKEN: 'x',
+    TWITCH_CLIENT_ID: 'x', TWITCH_CLIENT_SECRET: 'x', GROQ_API_KEY: 'x'
+  };
+
+  it('separa la lista de modelos de chat de la de juegos', () => {
+    const cfg = buildConfig({ ...baseEnv });
+    // Chat: no reasoning tokens (qwen) so replies are fast and cheap. Games:
+    // gpt-oss-120b for trivia accuracy. Each Groq model has its own quota, so
+    // splitting traffic doubles the effective budget.
+    assert.deepEqual(cfg.groq.models.chat, ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b']);
+    assert.deepEqual(cfg.groq.models.games, ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']);
+  });
+
+  it('deja presupuesto para el razonamiento oculto de gpt-oss', () => {
+    const cfg = buildConfig({ ...baseEnv });
+    assert.ok(cfg.groq.maxTokens >= 2048, `maxTokens ${cfg.groq.maxTokens} would be eaten by reasoning tokens`);
+  });
+});

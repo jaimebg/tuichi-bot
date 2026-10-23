@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { AiController } from '../../src/bot/aiController.js';
 
@@ -228,5 +228,78 @@ describe('AiController', () => {
       assert.ok(!mockMemory._themes.includes('gaming'));
       assert.ok(!mockMemory._themes.includes('music'));
     });
+  });
+});
+
+describe('AiController fetchGroqResponse model routing', () => {
+  const realFetch = globalThis.fetch;
+  let bodies;
+
+  function make(models) {
+    return new AiController({
+      groqConfig: { apiKey: 'k', baseUrl: 'http://groq.test', models, temperature: 0.7, timeoutMs: 1000, maxTokens: 100 },
+      persona: 'P',
+      aiConfig: { maxChars: 200, historyLimit: 5, userCooldownMs: 0, globalCooldownMs: 0 },
+      aliases: {}
+    });
+  }
+
+  /** Each call answers with the next entry of `replies` (a content string or a full payload). */
+  function stubFetch(replies) {
+    bodies = [];
+    let i = 0;
+    globalThis.fetch = async (_url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      const reply = replies[Math.min(i++, replies.length - 1)];
+      const payload = typeof reply === 'string'
+        ? { choices: [{ finish_reason: 'stop', message: { content: reply } }], usage: {} }
+        : reply;
+      return { ok: true, status: 200, json: async () => payload, text: async () => '' };
+    };
+  }
+
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('uses the chat model list by default and the games list for games', async () => {
+    const ai = make({ chat: ['chat-model'], games: ['games-model'] });
+    stubFetch(['ok']);
+    await ai.fetchGroqResponse([{ role: 'user', content: 'hi' }]);
+    await ai.fetchGroqResponse([{ role: 'user', content: 'hi' }], { task: 'games' });
+    assert.deepEqual(bodies.map(b => b.model), ['chat-model', 'games-model']);
+  });
+
+  it('generateGameContent routes to the games list', async () => {
+    const ai = make({ chat: ['chat-model'], games: ['games-model'] });
+    stubFetch(['ok']);
+    await ai.generateGameContent([{ role: 'user', content: 'hi' }]);
+    assert.equal(bodies[0].model, 'games-model');
+  });
+
+  it('still accepts a plain array of models for every task', async () => {
+    const ai = make(['only-model']);
+    stubFetch(['ok']);
+    await ai.fetchGroqResponse([{ role: 'user', content: 'hi' }], { task: 'games' });
+    assert.equal(bodies[0].model, 'only-model');
+  });
+
+  it('asks gpt-oss models for low reasoning effort and leaves other models alone', async () => {
+    const ai = make({ chat: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b'], games: [] });
+    // First model answers empty so the fallback is exercised in the same call.
+    stubFetch(['', 'ok']);
+    await ai.fetchGroqResponse([{ role: 'user', content: 'hi' }]);
+    assert.equal(bodies[0].reasoning_effort, 'low');
+    assert.equal(bodies[1].reasoning_effort, undefined);
+  });
+
+  it('reports finish_reason and token usage when the content comes back empty', async () => {
+    const ai = make({ chat: ['openai/gpt-oss-120b'], games: [] });
+    stubFetch([{
+      choices: [{ finish_reason: 'length', message: { content: '' } }],
+      usage: { completion_tokens: 1024, completion_tokens_details: { reasoning_tokens: 1022 } }
+    }]);
+    await assert.rejects(
+      () => ai.fetchGroqResponse([{ role: 'user', content: 'hi' }]),
+      (err) => /finish_reason=length/.test(err.message) && /reasoning_tokens=1022/.test(err.message)
+    );
   });
 });

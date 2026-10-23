@@ -181,12 +181,25 @@ export function buildConfig(env = process.env) {
     groq: Object.freeze({
       apiKey: vars.GROQ_API_KEY,
       baseUrl: 'https://api.groq.com/openai/v1',
-      // llama-3.3-70b-versatile was deprecated 2026-07-30 and is decommissioned
-      // 2026-08-16. Groq's recommended replacements are openai/gpt-oss-120b and
-      // qwen/qwen3.6-27b; only the former is usable here — qwen3.6 emits its
-      // <think> block inside message.content, which would go straight to chat.
-      models: ['openai/gpt-oss-120b', 'llama-3.1-8b-instant'],
-      temperature: 0.7, timeoutMs: 20000, maxTokens: 1024
+      // One model list per task. Every Groq model has its own quota (8K tokens/min,
+      // 200K/day on the free tier), so splitting traffic doubles the budget.
+      //
+      // - chat (mentions, spontaneous replies, shame, stream announcements): one-
+      //   or two-line replies where reasoning adds nothing. qwen3.8-27b emits no
+      //   reasoning tokens and answers in ~0.2-0.7 s (measured 2026-10-23 with the
+      //   real prompts; no <think> leak unlike the old qwen3.6).
+      // - games (trivia, adventure): gpt-oss-120b for factual accuracy and JSON.
+      //
+      // gpt-oss models are reasoning models: AiController sends them
+      // reasoning_effort "low" and their hidden reasoning still counts against
+      // max_tokens. With 1024 the shame and trivia prompts regularly hit
+      // finish_reason "length" with empty content, which is why maxTokens is 2048.
+      // llama-3.1-8b-instant and llama-3.3-70b-versatile no longer exist on Groq.
+      models: Object.freeze({
+        chat: ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+        games: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
+      }),
+      temperature: 0.7, timeoutMs: 20000, maxTokens: 2048
     }),
     ai: Object.freeze({
       maxChars: 500, historyLimit: 5, userCooldownMs: 1000, globalCooldownMs: 1000

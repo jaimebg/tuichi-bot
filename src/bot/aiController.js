@@ -161,8 +161,31 @@ export class AiController {
     ];
   }
 
-  /** Call Groq API with model fallback. */
-  async fetchGroqResponse(messages) {
+  /**
+   * Model list for a task. `models` is either `{ chat: [...], games: [...] }` or a
+   * plain array used for every task; an unknown or empty task list falls back to chat.
+   */
+  _modelsFor(task) {
+    const { models } = this.groqConfig;
+    if (Array.isArray(models)) return models;
+    const list = models?.[task]?.length ? models[task] : models?.chat;
+    return Array.isArray(list) && list.length ? list : ['openai/gpt-oss-120b'];
+  }
+
+  /** gpt-oss models are reasoning models; without this they burn the whole budget thinking. */
+  _requestBody(model, messages) {
+    const { temperature, maxTokens } = this.groqConfig;
+    const body = { model, messages, temperature, max_tokens: maxTokens };
+    if (model.startsWith('openai/gpt-oss')) body.reasoning_effort = 'low';
+    return body;
+  }
+
+  /**
+   * Call Groq API with model fallback.
+   * @param {Array<{role: string, content: string}>} messages
+   * @param {{ task?: 'chat' | 'games' }} [opts]
+   */
+  async fetchGroqResponse(messages, { task = 'chat' } = {}) {
     if (!this.groqConfig) return '';
 
     // Circuit breaker check
@@ -174,8 +197,8 @@ export class AiController {
 
     this.metrics?.increment('aiRequests');
     const startTime = Date.now();
-    const { baseUrl, apiKey, models, temperature, timeoutMs, maxTokens } = this.groqConfig;
-    const modelList = Array.isArray(models) && models.length ? models : ['openai/gpt-oss-120b'];
+    const { baseUrl, apiKey, timeoutMs } = this.groqConfig;
+    const modelList = this._modelsFor(task);
     const errors = [];
 
     for (const model of modelList) {
@@ -186,7 +209,7 @@ export class AiController {
         const response = await fetch(`${baseUrl}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens }),
+          body: JSON.stringify(this._requestBody(model, messages)),
           signal: controller.signal
         });
         clearTimeout(timeout);
@@ -197,8 +220,17 @@ export class AiController {
         }
 
         const payload = await response.json();
-        const text = normalizeWhitespace(payload?.choices?.[0]?.message?.content || '');
-        if (!text) throw new Error('Groq returned empty response');
+        const choice = payload?.choices?.[0];
+        const text = normalizeWhitespace(choice?.message?.content || '');
+        if (!text) {
+          // finish_reason "length" with reasoning_tokens ~= completion_tokens means
+          // the model spent the whole max_tokens budget on hidden reasoning.
+          const usage = payload?.usage || {};
+          throw new Error('Groq returned empty response ' +
+            `(finish_reason=${choice?.finish_reason ?? 'unknown'}, ` +
+            `completion_tokens=${usage.completion_tokens ?? '?'}, ` +
+            `reasoning_tokens=${usage.completion_tokens_details?.reasoning_tokens ?? '?'})`);
+        }
         if (model !== modelList[0]) {
           log('info', `Fallback model ${model} succeeded.`);
           this.metrics?.increment('modelFallbacks');
@@ -226,7 +258,7 @@ export class AiController {
 
   /** Generate game content (used by gameController via callback injection). */
   async generateGameContent(messages) {
-    return this.fetchGroqResponse(messages);
+    return this.fetchGroqResponse(messages, { task: 'games' });
   }
 
   /** Extract personality traits and themes from message. */
