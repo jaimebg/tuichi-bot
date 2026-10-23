@@ -263,12 +263,12 @@ The SQLite database is backed up automatically:
 
 - **Bot exits on startup** — check that all required `.env` variables are set; the bot prints which ones are missing.
 - **Resource file errors on startup** — the error names the missing files under `resources/`. See [Resource files](#resource-files) above; the fix is to add the real file or restore its `.example` template.
-- **No AI replies** — verify `GROQ_API_KEY` is valid; check logs for API errors.
+- **No AI replies** — verify `GROQ_API_KEY` is valid; check logs for API errors. A `Groq returned empty response (finish_reason=length, ...)` warning with `reasoning_tokens` close to `completion_tokens` means a reasoning model (gpt-oss) spent the whole `max_tokens` budget thinking; the bot sends `reasoning_effort: low` to those models and keeps 2048 tokens of headroom. A `model_not_found` 404 means Groq retired the model: update the per-task lists in `src/config.js` (`groq.models.chat` / `groq.models.games`; each Groq model has its own rate limit, so chat and games are routed to different ones).
 - **Overlay not showing** — open `http://localhost:8910/overlay` in OBS/browser source; verify rewards are mapped in `resources/mediaRewards.json`.
 - **Token refresh errors** — verify `TWITCH_REFRESH_TOKEN`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET` are correct.
 - **EventSub 429 errors** — rate limiting from rapid reconnections; the bot backs off automatically, wait and it will reconnect.
 - **Circuit breaker open** — the Groq API had 3+ consecutive failures; the bot auto-recovers after a 1–5 min cooldown. Check `/metrics` for details.
-- **Health check returns 503** — chat connection or database is unhealthy; check `journalctl -u tuichi-bot` for details. (A 503 does not kill the process — the systemd watchdog is pinged on event-loop liveness, not chat activity, so a quiet chat won't trigger a restart.)
+- **Health check returns 503** — the IRC chat connection is down or the database is unreachable; check `journalctl -u tuichi-bot` for `Chat connection lost`. A quiet chat is *not* unhealthy: health is based on the connection state, not on how recently someone spoke. (A 503 does not kill the process — the systemd watchdog is pinged on event-loop liveness.)
 - **No greetings or goodbyes** — presence needs the broadcaster token with `moderator:read:chatters`. Look for `ChatterPresence disabled: Get Chatters unauthorized` in the logs; if present, re-authorize `TWITCH_BROADCASTER_TOKEN` with that scope. If the token is absent entirely, you'll see `Presence tracking disabled` at startup.
 - **`data/tuichi.db` fails to create under Docker** — see the `data/` ownership note under [Quickstart with Docker](#quickstart-with-docker).
 

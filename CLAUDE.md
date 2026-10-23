@@ -66,6 +66,9 @@ Bot
 - systemd service: `tuichi-bot.service` -- auto-restart, watchdog, memory limits (768M).
 - Health server on port 9090: `/health`, `/metrics`, `/api/status`, `/api/users`, `/api/say`.
 - Circuit breaker on Groq API: 3 failures -> OPEN (1-5 min backoff) -> HALF_OPEN -> CLOSED.
+- Groq models are routed per task (`config.groq.models.chat` / `.games`; `fetchGroqResponse(messages, { task })`, `generateGameContent` uses `games`). Each Groq model has its own rate limit (free tier: 8K tokens/min, 200K/day), so splitting traffic doubles the budget. gpt-oss models are reasoning models: `AiController._requestBody` sends them `reasoning_effort: 'low'`, and their hidden reasoning counts against `max_tokens` -- with 1024 the shame/trivia prompts came back empty (`finish_reason: length`), which is why `maxTokens` is 2048. An empty response is logged with `finish_reason`/`usage`; read that before blaming the API.
+- `/health` (and `!status`) report the IRC connection state (`ChatHandler.isHealthy()`), not message recency. `MaintenanceTasks.checkChatHealth()` logs only transitions (lost/recovered); the old once-a-minute "appears unhealthy" warning produced ~9k lines/week on a quiet channel.
+- EventSub `session_reconnect`: the old socket stays open until the new one gets `session_welcome` (Twitch carries subscriptions over and closes the old one). Closing it first made Twitch reject the reconnect URL with 4007 and forced a full re-subscribe with a ~6 s event gap on every Twitch-initiated reconnect. `_handleSocketClose`/`_handleMessage` ignore sockets that aren't the current one.
 - Scheduled tasks via `Scheduler` module (replaces manual setInterval).
 - Daily SQLite backup to `data/backups/` (7-day retention).
 - Deploy: `scripts/deploy.sh` (test -> git pull -> restart -> health check).

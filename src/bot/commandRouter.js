@@ -60,7 +60,7 @@ export class CommandRouter {
   }
 
   _handleStatus() {
-    const chatOk = this.chat.isHealthy(this.streamMonitor?.isOnline ?? false);
+    const chatOk = this.chat.isHealthy();
     let dbOk = false;
     try { dbOk = !!this.db.raw.prepare('SELECT 1 as v').get(); } catch { /* db unavailable */ }
     const uptimeS = Math.floor((Date.now() - this.metrics.startedAt) / 1000);

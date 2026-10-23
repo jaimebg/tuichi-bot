@@ -15,7 +15,7 @@ export class HealthServer {
 
   isSystemHealthy() {
     try {
-      const chatOk = this.bot.chat.isHealthy(this.bot.streamMonitor?.isOnline ?? false);
+      const chatOk = this.bot.chat.isHealthy();
       const dbOk = !!this.bot.db.raw.prepare('SELECT 1 as v').get();
       return chatOk && dbOk;
     } catch { return false; }
@@ -74,7 +74,7 @@ export class HealthServer {
   }
 
   _handleHealth(res) {
-    const chatOk = this.bot.chat.isHealthy(this.bot.streamMonitor?.isOnline ?? false);
+    const chatOk = this.bot.chat.isHealthy();
     let dbOk = false;
     try { dbOk = !!this.bot.db.raw.prepare('SELECT 1 as v').get(); } catch { /* db unavailable */ }
     const healthy = chatOk && dbOk;

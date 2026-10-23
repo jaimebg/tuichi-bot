@@ -20,6 +20,7 @@ export class ChatHandler extends EventEmitter {
     });
     this._registerHandlers();
     this._lastActivityAt = Date.now();
+    this._connected = false;
 
     // Outgoing message queue (Twitch rate-limit protection)
     this._queue = [];
@@ -29,16 +30,21 @@ export class ChatHandler extends EventEmitter {
     this._maxQueueSize = 20;
   }
 
-  _registerHandlers() {
-    this.client.onConnect(() => {
-      log('info', `Connected to Twitch chat #${this.channel}`);
-      this.emit('connected');
-      this._lastActivityAt = Date.now();
-    });
+  _onConnected() {
+    log('info', `Connected to Twitch chat #${this.channel}`);
+    this._connected = true;
+    this._lastActivityAt = Date.now();
+    this.emit('connected');
+  }
 
-    this.client.onDisconnect((_manually, reason) => {
-      log('warn', `Disconnected from Twitch: ${reason ?? 'unknown'}`);
-    });
+  _onDisconnected(reason) {
+    log('warn', `Disconnected from Twitch: ${reason ?? 'unknown'}`);
+    this._connected = false;
+  }
+
+  _registerHandlers() {
+    this.client.onConnect(() => this._onConnected());
+    this.client.onDisconnect((_manually, reason) => this._onDisconnected(reason));
 
     this.client.onJoin((channel, user) => {
       if (user.toLowerCase() === this.botUsername) return;
@@ -140,8 +146,13 @@ export class ChatHandler extends EventEmitter {
     this.client.quit();
   }
 
-  isHealthy(streamIsOnline = false) {
-    const threshold = streamIsOnline ? 10 * 60 * 1000 : 60 * 60 * 1000;
-    return (Date.now() - this._lastActivityAt) < threshold;
+  /**
+   * True while the IRC connection is up. Deliberately not based on message
+   * recency: a quiet channel is not a broken connection, and the old
+   * "no message in the last hour" rule spammed a warning every minute and
+   * made /health return 503 whenever the stream was offline.
+   */
+  isHealthy() {
+    return this._connected;
   }
 }

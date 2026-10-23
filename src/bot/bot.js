@@ -284,11 +284,7 @@ export class Bot {
     // event loop is alive, which is all the watchdog is meant to detect. Chat
     // silence is NOT a liveness failure and must never trigger a restart.
     this.scheduler.register('watchdog-notify', () => this.watchdog.notifyWatchdog(), 30_000);
-    this.scheduler.register('chat-health-check', () => {
-      if (!this.chat.isHealthy(this.streamMonitor.isOnline)) {
-        log('warn', 'Chat connection appears unhealthy (no recent messages)');
-      }
-    }, 60_000);
+    this.scheduler.register('chat-health-check', () => this.maintenance.checkChatHealth(), 60_000);
     this.scheduler.register('memory-check', () => this.maintenance.checkMemory(), 5 * 60_000);
     this.scheduler.register('db-backup', () => this.maintenance.backupDb(), 86400_000);
     if (this.chatterPresence) {

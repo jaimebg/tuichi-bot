@@ -275,3 +275,19 @@ describe('MaintenanceTasks', () => {
     });
   });
 });
+
+describe('MaintenanceTasks.checkChatHealth', () => {
+  it('reports only transitions, not every tick', () => {
+    let healthy = true;
+    const { tasks, db, tmp } = makeTasks({ chat: { sendMessage: () => Promise.resolve(), isHealthy: () => healthy } });
+    try {
+      assert.equal(tasks.checkChatHealth(), null, 'healthy from the start: nothing to report');
+      healthy = false;
+      assert.equal(tasks.checkChatHealth(), 'unhealthy');
+      assert.equal(tasks.checkChatHealth(), null, 'still unhealthy: no repeat');
+      healthy = true;
+      assert.equal(tasks.checkChatHealth(), 'recovered');
+      assert.equal(tasks.checkChatHealth(), null);
+    } finally { cleanup(db, tmp); }
+  });
+});

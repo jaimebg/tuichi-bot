@@ -30,6 +30,26 @@ export class MaintenanceTasks {
     this.chatterPresence = chatterPresence;
     this.greeter = greeter;
     this.saveAll = saveAll;
+    this._chatUnhealthy = false;
+  }
+
+  /**
+   * Runs on the scheduler; logs chat-connection state changes only.
+   * @returns {'unhealthy' | 'recovered' | null} what was reported this tick
+   */
+  checkChatHealth() {
+    const healthy = this.chat.isHealthy();
+    if (!healthy && !this._chatUnhealthy) {
+      this._chatUnhealthy = true;
+      log('warn', 'Chat connection lost (IRC disconnected); waiting for reconnect');
+      return 'unhealthy';
+    }
+    if (healthy && this._chatUnhealthy) {
+      this._chatUnhealthy = false;
+      log('info', 'Chat connection recovered');
+      return 'recovered';
+    }
+    return null;
   }
 
   /** Top-N most active users today, for the stream-offline summary message. */
