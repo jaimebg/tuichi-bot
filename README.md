@@ -32,40 +32,6 @@ A Node.js Twitch chat bot with AI-powered conversation, interactive chat games, 
 - systemd integration with watchdog and memory limits
 - Automated tests via Node.js's built-in test runner
 
-## Architecture
-
-```mermaid
-graph TD
-    Bot["Bot: orchestrator"] --> DB[("SQLite")]
-    Bot --> TwitchApi["TwitchApi<br/>auth + Helix API"]
-    Bot --> Chat["ChatHandler<br/>@twurple/chat"]
-    Bot --> AI["AiController<br/>Groq + circuit breaker"]
-    Bot --> Router["CommandRouter<br/>help / status / greet toggle"]
-    Bot --> Presence["ChatterPresence<br/>Helix Get Chatters"]
-    Bot --> Greeter["Greeter<br/>greetings + goodbyes"]
-    Bot --> Ambient["AmbientResponder<br/>echo / spontaneous reply / auto-media"]
-    Bot --> Persona["PersonaResponder<br/>mentions + replies"]
-    Bot --> Announcer["StreamAnnouncer<br/>live + category-change messages"]
-    Bot --> Maint["MaintenanceTasks<br/>backups / inactivity / top users"]
-    Bot --> Games["GameController"]
-    Games --> Poll["PollManager"]
-    Games --> Trivia["TriviaManager"]
-    Games --> Adventure["AdventureManager"]
-    Games --> Survive["SurviveManager"]
-    Bot --> Intel["Intelligence:<br/>UserMemory, UserContextStore,<br/>RecentChatTracker, ConversationThreads"]
-    Intel --> DB
-    Bot --> StreamMon["StreamMonitor<br/>EventSub + polling"]
-    Bot --> Overlay["MediaOverlayServer<br/>SSE for OBS"]
-    Bot --> EventSub["EventSubClient<br/>EventSub WebSocket"]
-    Bot --> Scheduler["Scheduler"]
-    Bot --> Metrics["MetricsCollector"]
-    Bot --> Health["HealthServer<br/>:9090"]
-    Bot --> Watchdog["Watchdog<br/>systemd sd_notify"]
-    Presence -.->|"join / leave"| Greeter
-```
-
-`ChatterPresence` and `EventSubClient`'s channel-points/stream-event subscriptions both depend on `TWITCH_BROADCASTER_TOKEN` being set; without it, presence-based greetings/goodbyes and channel-point redemptions are disabled gracefully, and `!survive` can't work either (it draws its participant list from `ChatterPresence`, so with no token it always sees zero people present) — everything else still works.
-
 ## Getting started
 
 ### Prerequisites
@@ -158,6 +124,8 @@ All in `resources/`. `src/config.js` resolves each one by looking for the real f
 
 ## Project structure
 
+`Bot` (`src/bot/bot.js`) creates every module and wires them together through events; `CLAUDE.md` has the module-by-module breakdown for contributors.
+
 ```
 src/
   index.js                  Entry point (loads config, starts bot, wires shutdown signals)
@@ -204,6 +172,7 @@ src/
   utils/
     text.js                 Whitespace normalization, response clamping
     json.js                 JSON extraction from AI responses
+    retry.js                Retry-until-valid loop with backoff (used by trivia and adventures)
     time.js                 SQLite UTC timestamp parsing
 scripts/
   addRewards.js             Sync channel point rewards to Twitch
@@ -244,6 +213,11 @@ curl http://localhost:9090/health              # Public health status
 curl -H "Authorization: Bearer <KEY>" \
      http://localhost:9090/metrics              # Full metrics (requires HEALTH_API_KEY)
 curl http://localhost:9090/api/status           # Stream status summary
+curl -H "Authorization: Bearer <KEY>" \
+     http://localhost:9090/api/users            # Top 20 chatters (requires HEALTH_API_KEY)
+curl -X POST -H "Authorization: Bearer <KEY>" \
+     -d '{"message":"hola chat"}' \
+     http://localhost:9090/api/say              # Send a chat message as the bot (requires HEALTH_API_KEY; 5/min, 500 chars max)
 ```
 
 ### Deploy updates
@@ -294,9 +268,3 @@ The SQLite database is backed up automatically:
 | `HEALTH_PORT` | No | `9090` | Port for the health/metrics/REST server |
 | `HEALTH_API_KEY` | No | — | Bearer token required for `/metrics`, `/api/users`, `/api/say`. Without it, those three routes always return 401 (there is no "open" mode). |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error` |
-
-## Requirements
-
-- Node.js 22+ (or Docker)
-- A Twitch bot account with chat permissions
-- A Groq API key
