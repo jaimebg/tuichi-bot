@@ -9,7 +9,7 @@ A Node.js Twitch chat bot with AI-powered conversation, interactive chat games, 
 ### Core functionality
 - **Smart greetings & goodbyes**: welcomes viewers when they appear in chat and bids farewell when they leave, using the Helix Get Chatters API (reliable presence, unlike Twitch's batched IRC JOIN/PART). Viewers who already spoke in chat before presence picked them up are not greeted. Requires the broadcaster token with `moderator:read:chatters` (see Credentials below).
 - **AI chat responses**: responds to `@mentions` and replies using Groq AI, with per-user memory and conversation context.
-- **Interactive adventures** (`!aventura [tema]`): AI-narrated, story-driven adventures voted on by chat, up to 4 rounds.
+- **Interactive adventures** (`!aventura [tema]`): AI-narrated, story-driven adventures voted on by chat, up to 4 rounds. If the AI fails or answers with something unusable, the bot keeps retrying with the winning vote held; chat sees a single "⏳ El narrador está pensando…" message if it takes longer than usual.
 - **Interactive polls** (`!poll`): real-time chat polls; viewers vote with numbered options.
 - **Trivia game** (`!trivia`): AI-generated trivia with 4 multiple-choice options.
 - **Survive game** (`!survive`): multi-round battle royale where players write `!survive` each round to avoid elimination.
@@ -27,7 +27,7 @@ A Node.js Twitch chat bot with AI-powered conversation, interactive chat games, 
 - Configurable logging levels
 - Media overlay server (SSE) for channel point rewards, for use as an OBS browser source
 - EventSub WebSocket for channel point redemptions and stream online/offline/category events
-- Circuit breaker on the Groq API with exponential backoff
+- Circuit breaker on the Groq API with exponential backoff (chat traffic only; trivia and adventures retry on their own so a failing chat reply can't block a game)
 - Health check server with metrics and a small REST API
 - systemd integration with watchdog and memory limits
 - Automated tests via Node.js's built-in test runner
@@ -135,7 +135,7 @@ All in `resources/`. `src/config.js` resolves each one by looking for the real f
 | `!ayuda` | Everyone | Lists all commands |
 | `!poll <pregunta> \| <opción1> \| <opción2> [\| <segundos>]` | Everyone | Starts a poll; vote with `!1`, `!2`, etc. Duration defaults to 60s if omitted, otherwise clamped to 10–300s |
 | `!trivia [tema]` | Everyone | AI-generated 4-option trivia; answer with `!a`/`!b`/`!c`/`!d`; 30s timer |
-| `!aventura [tema]` | Everyone | Starts an AI-narrated interactive adventure with up to 4 options per round; vote with `!1`–`!4`; 60s per voting round, up to 4 rounds before an AI-generated ending |
+| `!aventura [tema]` | Everyone | Starts an AI-narrated interactive adventure with up to 4 options per round; vote with `!1`–`!4`; 80s per voting round, up to 4 rounds before an AI-generated ending (both set in `adventure` in `src/config.js`) |
 | `!survive` | Everyone | Starts (or joins) a battle-royale elimination game; needs 2+ people present in chat (listed by Get Chatters, or who chatted in the last 5 minutes); 30s per round. **Requires `TWITCH_BROADCASTER_TOKEN`** — without it, the present-users list is always empty and the game can never start |
 | `!1` `!2` `!3` `!4` | Everyone | Votes during an active poll or adventure |
 | `!a` `!b` `!c` `!d` | Everyone | Answers during an active trivia |
@@ -268,7 +268,9 @@ The SQLite database is backed up automatically:
 - **Overlay not showing** — open `http://localhost:8910/overlay` in OBS/browser source; verify rewards are mapped in `resources/mediaRewards.json`.
 - **Token refresh errors** — verify `TWITCH_REFRESH_TOKEN`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET` are correct.
 - **EventSub 429 errors** — rate limiting from rapid reconnections; the bot backs off automatically, wait and it will reconnect.
-- **Circuit breaker open** — the Groq API had 3+ consecutive failures; the bot auto-recovers after a 1–5 min cooldown. Check `/metrics` for details.
+- **Circuit breaker open** — the Groq API had 3+ consecutive failures; the bot auto-recovers after a 1–5 min cooldown. Check `/metrics` for details. Only chat replies stop while it is open; `!trivia` and `!aventura` keep trying.
+- **"⏳ El narrador está pensando…" in chat** — a trivia question or adventure scene is taking longer than ~15 s, usually because Groq failed or returned unusable JSON and the bot is retrying (backoff from 2 s up to 30 s). Look for `Adventure round N attempt N failed: ...` in the logs. After 10 minutes without a usable reply the game is cancelled with an apology; the epilogue falls back to a canned line instead.
+- **`Request too large ... on output tokens per minute (OTPM)` 429** — `max_tokens` exceeds the model's per-minute output limit, so Groq rejects the request before running it. Non-reasoning models get `groq.nonReasoningMaxTokens` (500, under qwen3.8-27b's 1000 limit); gpt-oss models keep `groq.maxTokens` (2048) for their hidden reasoning.
 - **Health check returns 503** — the IRC chat connection is down or the database is unreachable; check `journalctl -u tuichi-bot` for `Chat connection lost`. A quiet chat is *not* unhealthy: health is based on the connection state, not on how recently someone spoke. (A 503 does not kill the process — the systemd watchdog is pinged on event-loop liveness.)
 - **No greetings or goodbyes** — presence needs the broadcaster token with `moderator:read:chatters`. Look for `ChatterPresence disabled: Get Chatters unauthorized` in the logs; if present, re-authorize `TWITCH_BROADCASTER_TOKEN` with that scope. If the token is absent entirely, you'll see `Presence tracking disabled` at startup.
 - **`data/tuichi.db` fails to create under Docker** — see the `data/` ownership note under [Quickstart with Docker](#quickstart-with-docker).

@@ -1,12 +1,47 @@
 import { log } from '../logger.js';
 import { clampResponseLength } from '../utils/text.js';
 import { extractJson } from '../utils/json.js';
+import { retryUntil } from '../utils/retry.js';
+
+// The four options go out in one chat message (500-char cap) as "a) .. | b) .. | ...".
+const MAX_QUESTION_CHARS = 300;
+const MAX_OPTION_CHARS = 100;
+const MAX_EXPLANATION_CHARS = 300;
+const LETTERS = ['a', 'b', 'c', 'd'];
+
+/** Parse a trivia reply. Returns null unless it has a question, all four options and a correct letter a-d. */
+function parseTrivia(text) {
+    const data = extractJson(text);
+    if (!data || typeof data.question !== 'string' || !data.question.trim()) return null;
+    const opts = data.options;
+    if (!opts || typeof opts !== 'object') return null;
+    if (!LETTERS.every(k => typeof opts[k] === 'string' && opts[k].trim())) return null;
+    // Accept "a", "A", "a)" or "B." -- but not "e" or "ab".
+    const correct = typeof data.correct === 'string' ? data.correct.trim().toLowerCase() : '';
+    if (!/^[a-d](?![a-z])/.test(correct)) return null;
+    return {
+        question: clampResponseLength(data.question, MAX_QUESTION_CHARS),
+        options: Object.fromEntries(LETTERS.map(k => [k, clampResponseLength(opts[k], MAX_OPTION_CHARS)])),
+        correct: correct[0],
+        explanation: typeof data.explanation === 'string' && data.explanation.trim()
+            ? clampResponseLength(data.explanation, MAX_EXPLANATION_CHARS)
+            : 'Respuesta correcta'
+    };
+}
 
 export class TriviaManager {
-    constructor(groqConfig) {
+    /**
+     * @param {object} groqConfig
+     * @param {{ retry?: object }} [opts] - overrides for retryUntil (maxWaitMs, baseDelayMs, maxDelayMs, slowAfterMs)
+     */
+    constructor(groqConfig, { retry = {} } = {}) {
         this.groqConfig = groqConfig;
+        this.retry = retry;
         this.activeTrivia = null;
         this.triviaTimer = null;
+        this.generating = false;
+        // Bumped on cancel so an in-flight generation knows its result is stale.
+        this.epoch = 0;
         this.recentQuestions = []; // Track recent questions to avoid repeats
         this.maxRecentQuestions = 30;
     }
@@ -16,11 +51,13 @@ export class TriviaManager {
      * @param {string} category - Category for the question (e.g., "Movies", "Gaming", "General")
      * @param {number} durationMs - How long to answer (default 30 seconds)
      * @param {Function} fetchGroqResponse - Function to call Groq API
+     * @param {string|null} customTopic
+     * @param {{ onSlow?: Function }} [opts] - onSlow fires once if the AI is slow to answer
      * @returns {Promise<object|null>} - Trivia state or null if failed
      */
-    async startTrivia(category = 'general', durationMs = 30000, fetchGroqResponse, customTopic = null) {
-        if (this.activeTrivia) {
-            return null; // Trivia already active
+    async startTrivia(category = 'general', durationMs = 30000, fetchGroqResponse, customTopic = null, { onSlow } = {}) {
+        if (this.isBusy()) {
+            return null; // Trivia already active or being generated
         }
 
         let subtopic;
@@ -94,57 +131,52 @@ Cada pregunta debe ser diferente, inesperada y desde un ángulo único. Responde
             { role: "user", content: prompt }
         ];
 
+        const epoch = this.epoch;
+        this.generating = true;
+        let triviaData;
         try {
-            const aiReply = await fetchGroqResponse(chatMessages);
-            const finalMessage = clampResponseLength(aiReply, 1000);
-
-            let triviaData = null;
-            try {
-                triviaData = extractJson(finalMessage);
-            } catch {
-                log("warn", "Failed to parse trivia JSON");
-                return null;
-            }
-            if (!triviaData) {
-                log("warn", "Failed to parse trivia JSON");
-                return null;
-            }
-
-            if (!triviaData.question || !triviaData.options || !triviaData.correct) {
-                return null;
-            }
-
-            this.activeTrivia = {
-                question: triviaData.question,
-                options: triviaData.options,
-                correct: triviaData.correct.toLowerCase(),
-                explanation: triviaData.explanation || "Respuesta correcta",
-                category,
-                answers: new Map(),
-                answerers: new Set(),
-                startTime: Date.now(),
-                endTime: Date.now() + durationMs,
-                durationMs
-            };
-
-            // Track this question to avoid repeats
-            this.recentQuestions.push({ subtopic, question: triviaData.question });
-            if (this.recentQuestions.length > this.maxRecentQuestions) {
-                this.recentQuestions.shift();
-            }
-
-            log("debug", `Trivia started: "${triviaData.question}"`);
-
-            return {
-                question: this.activeTrivia.question,
-                options: this.activeTrivia.options,
-                durationSeconds: Math.ceil(durationMs / 1000),
-                category
-            };
-        } catch (err) {
-            log("warn", `Failed to start trivia: ${err.message}`);
+            triviaData = await retryUntil(async () => parseTrivia(await fetchGroqResponse(chatMessages)), {
+                ...this.retry,
+                onSlow,
+                label: 'Trivia question',
+                isCancelled: () => this.epoch !== epoch
+            });
+        } finally {
+            if (this.epoch === epoch) this.generating = false;
+        }
+        if (!triviaData || this.epoch !== epoch) {
             return null;
         }
+
+        this.activeTrivia = {
+            ...triviaData,
+            category,
+            answers: new Map(),
+            answerers: new Set(),
+            startTime: Date.now(),
+            endTime: Date.now() + durationMs,
+            durationMs
+        };
+
+        // Track this question to avoid repeats
+        this.recentQuestions.push({ subtopic, question: triviaData.question });
+        if (this.recentQuestions.length > this.maxRecentQuestions) {
+            this.recentQuestions.shift();
+        }
+
+        log("debug", `Trivia started: "${triviaData.question}"`);
+
+        return {
+            question: this.activeTrivia.question,
+            options: this.activeTrivia.options,
+            durationSeconds: Math.ceil(durationMs / 1000),
+            category
+        };
+    }
+
+    /** True while a trivia is running or its question is being generated. */
+    isBusy() {
+        return this.activeTrivia !== null || this.generating;
     }
 
     /**
@@ -252,6 +284,8 @@ Cada pregunta debe ser diferente, inesperada y desde un ángulo único. Responde
             clearTimeout(this.triviaTimer);
             this.triviaTimer = null;
         }
+        this.epoch++;
+        this.generating = false;
         this.activeTrivia = null;
         log("debug", "Trivia cancelled");
     }

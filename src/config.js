@@ -194,12 +194,16 @@ export function buildConfig(env = process.env) {
       // reasoning_effort "low" and their hidden reasoning still counts against
       // max_tokens. With 1024 the shame and trivia prompts regularly hit
       // finish_reason "length" with empty content, which is why maxTokens is 2048.
+      // Non-reasoning models get nonReasoningMaxTokens instead: qwen3.8-27b's
+      // per-minute output limit is 1000 tokens and Groq rejects any request whose
+      // max_tokens exceeds it ("Request too large", 429). 500 tokens is ~1500
+      // characters, far more than a chat reply or a game JSON needs.
       // llama-3.1-8b-instant and llama-3.3-70b-versatile no longer exist on Groq.
       models: Object.freeze({
         chat: ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
         games: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
       }),
-      temperature: 0.7, timeoutMs: 20000, maxTokens: 2048
+      temperature: 0.7, timeoutMs: 20000, maxTokens: 2048, nonReasoningMaxTokens: 500
     }),
     ai: Object.freeze({
       maxChars: 500, historyLimit: 5, userCooldownMs: 1000, globalCooldownMs: 1000
@@ -209,7 +213,8 @@ export function buildConfig(env = process.env) {
       engagementTrackingDays: 7, contextWindowMinutes: 10,
       maxRecentMessages: 12, autoTriggerChance: 0.1
     }),
-    adventure: Object.freeze({ votingTimeMs: 80000, defaultMaxRounds: 3, maxRoundsLimit: 10 }),
+    // maxRounds: rounds with options before the epilogue (4 is what the game always did).
+    adventure: Object.freeze({ votingTimeMs: 80000, maxRounds: 4 }),
     media: Object.freeze({
       enabled: (env.MEDIA_OVERLAY_ENABLED ?? 'true') !== 'false',
       host: '0.0.0.0', port: Number(env.MEDIA_OVERLAY_PORT) || 8910,

@@ -291,6 +291,58 @@ describe('AiController fetchGroqResponse model routing', () => {
     assert.equal(bodies[1].reasoning_effort, undefined);
   });
 
+  it('generateGameContent still calls Groq while the chat circuit is OPEN', async () => {
+    const ai = make({ chat: ['chat-model'], games: ['games-model'] });
+    ai._circuit.state = 'OPEN';
+    ai._circuit.openUntil = Date.now() + 60_000;
+    stubFetch(['{"story":"s"}']);
+    assert.equal(await ai.generateGameContent([{ role: 'user', content: 'hi' }]), '{"story":"s"}');
+    assert.equal(bodies.length, 1);
+  });
+
+  it('game failures throw and do not open the chat circuit', async () => {
+    const ai = make({ chat: ['chat-model'], games: ['games-model'] });
+    stubFetch(['']);
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(() => ai.generateGameContent([{ role: 'user', content: 'hi' }]));
+    }
+    assert.equal(ai.getCircuitState(), 'CLOSED');
+  });
+
+  it('caps max_tokens for non-reasoning models and keeps the full budget for gpt-oss', async () => {
+    const ai = new AiController({
+      groqConfig: {
+        apiKey: 'k', baseUrl: 'http://groq.test', models: { chat: ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'] },
+        temperature: 0.7, timeoutMs: 1000, maxTokens: 2048, nonReasoningMaxTokens: 500
+      },
+      persona: 'P',
+      aiConfig: { maxChars: 200, historyLimit: 5, userCooldownMs: 0, globalCooldownMs: 0 },
+      aliases: {}
+    });
+    stubFetch(['', 'ok']);
+    await ai.fetchGroqResponse([{ role: 'user', content: 'hi' }]);
+    assert.deepEqual(bodies.map(b => b.max_tokens), [2048, 500]);
+  });
+
+  it('times out a response whose body never finishes arriving', async () => {
+    const ai = new AiController({
+      groqConfig: { apiKey: 'k', baseUrl: 'http://groq.test', models: ['m'], temperature: 0.7, timeoutMs: 50, maxTokens: 100 },
+      persona: 'P',
+      aiConfig: { maxChars: 200, historyLimit: 5, userCooldownMs: 0, globalCooldownMs: 0 },
+      aliases: {}
+    });
+    // Headers arrive, then the body stalls; like real fetch, only the abort signal ends the read.
+    globalThis.fetch = async (_url, opts) => ({
+      ok: true, status: 200, text: async () => '',
+      json: () => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+    });
+    const outcome = await Promise.race([
+      ai.generateGameContent([{ role: 'user', content: 'hi' }]).then(() => 'resolved', () => 'rejected'),
+      new Promise(r => setTimeout(() => r('hung'), 1000))
+    ]);
+    assert.equal(outcome, 'rejected');
+  });
+
   it('reports finish_reason and token usage when the content comes back empty', async () => {
     const ai = make({ chat: ['openai/gpt-oss-120b'], games: [] });
     stubFetch([{

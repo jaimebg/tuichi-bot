@@ -237,4 +237,12 @@ describe('groq models', () => {
     const cfg = buildConfig({ ...baseEnv });
     assert.ok(cfg.groq.maxTokens >= 2048, `maxTokens ${cfg.groq.maxTokens} would be eaten by reasoning tokens`);
   });
+
+  it('no pide a qwen más tokens de los que su límite por minuto admite', () => {
+    // Groq rejects the whole request ("Request too large ... OTPM: Limit 1000") when
+    // max_tokens exceeds qwen3.8-27b's per-minute output budget; seen in prod 2026-10-23.
+    const cfg = buildConfig({ ...baseEnv });
+    assert.ok(cfg.groq.nonReasoningMaxTokens > 0 && cfg.groq.nonReasoningMaxTokens < 1000,
+      `nonReasoningMaxTokens ${cfg.groq.nonReasoningMaxTokens} must stay under qwen's 1000 OTPM limit`);
+  });
 });

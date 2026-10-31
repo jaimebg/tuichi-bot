@@ -65,7 +65,10 @@ Bot
 
 - systemd service: `tuichi-bot.service` -- auto-restart, watchdog, memory limits (768M).
 - Health server on port 9090: `/health`, `/metrics`, `/api/status`, `/api/users`, `/api/say`.
-- Circuit breaker on Groq API: 3 failures -> OPEN (1-5 min backoff) -> HALF_OPEN -> CLOSED.
+- Circuit breaker on Groq API: 3 failures -> OPEN (1-5 min backoff) -> HALF_OPEN -> CLOSED. Chat traffic only: `generateGameContent` passes `bypassCircuit: true`, which ignores an OPEN circuit and throws instead of counting failures. On 2026-10-21 an adventure died because failing inactivity messages kept the circuit cycling and the continuation got `null` without ever calling Groq.
+- AI-backed games (trivia, adventure) retry through `retryUntil()` (`src/utils/retry.js`): the attempt calls the AI *and* validates the reply (`parseScene`/`parseEnding`/`parseTrivia` return `null` for unusable JSON), with backoff 2 s -> 30 s and a 10 min ceiling. `onSlow` fires once after 15 s and the GameController sends a "⏳" message. Managers hold a `generating` flag (exposed with `isBusy()`, so a second `!aventura`/`!trivia` during generation is refused) and an `epoch` bumped by cancel, which makes in-flight results stale. An adventure round's state (round, choice history, options) only changes once a scene parses; votes are refused while `phase === 'generating'`. Parse the JSON *before* clamping: clamping the raw reply to 600 chars used to cut long JSON and drop the adventure into "Avanzar / Investigar / Huir" generic options.
+- Non-reasoning models get `groq.nonReasoningMaxTokens` (500) instead of `maxTokens`: qwen3.8-27b has a 1000-token/min output limit and Groq returns 429 "Request too large" for any request whose `max_tokens` exceeds it.
+- The Groq fetch timeout stays armed through `response.json()`: clearing it once headers arrived let a stalled body hang a caller (and a game's retry loop) forever.
 - Groq models are routed per task (`config.groq.models.chat` / `.games`; `fetchGroqResponse(messages, { task })`, `generateGameContent` uses `games`). Each Groq model has its own rate limit (free tier: 8K tokens/min, 200K/day), so splitting traffic doubles the budget. gpt-oss models are reasoning models: `AiController._requestBody` sends them `reasoning_effort: 'low'`, and their hidden reasoning counts against `max_tokens` -- with 1024 the shame/trivia prompts came back empty (`finish_reason: length`), which is why `maxTokens` is 2048. An empty response is logged with `finish_reason`/`usage`; read that before blaming the API.
 - `/health` (and `!status`) report the IRC connection state (`ChatHandler.isHealthy()`), not message recency. `MaintenanceTasks.checkChatHealth()` logs only transitions (lost/recovered); the old once-a-minute "appears unhealthy" warning produced ~9k lines/week on a quiet channel.
 - EventSub `session_reconnect`: the old socket stays open until the new one gets `session_welcome` (Twitch carries subscriptions over and closes the old one). Closing it first made Twitch reject the reconnect URL with 4007 and forced a full re-subscribe with a ~6 s event gap on every Twitch-initiated reconnect. `_handleSocketClose`/`_handleMessage` ignore sockets that aren't the current one.
@@ -104,7 +107,7 @@ docker compose up    # Run in a container (see README for the data/ ownership ca
 
 ## Adding New Games
 
-1. Create `src/games/{name}Manager.js` following existing manager pattern (constructor takes no external deps, public methods: `start`, `record`, `end`, `cancel`, `getStatus`)
+1. Create `src/games/{name}Manager.js` following existing manager pattern (constructor takes no external deps, public methods: `start`, `record`, `end`, `cancel`, `getStatus`). If it needs the AI, follow `TriviaManager`: `retryUntil` with a parse function that returns `null` for unusable replies, a `generating` flag + `isBusy()`, an `epoch` bumped in `cancel`, and timers owned by the manager so `cancel` clears them.
 2. Import and instantiate in `GameController` constructor
 3. Add command routing in `GameController.handleCommand()`
 4. Add cleanup in `GameController.cancelAll()`

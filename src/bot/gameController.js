@@ -1,23 +1,44 @@
 import { EventEmitter } from 'node:events';
+import { log } from '../logger.js';
 import { PollManager } from '../games/pollManager.js';
 import { TriviaManager } from '../games/triviaManager.js';
 import { AdventureManager } from '../games/adventureManager.js';
 import { SurviveManager } from '../games/surviveManager.js';
 
+const DEFAULT_VOTING_MS = 60_000;
+
 /**
  * Routes game commands. Emits 'send' and 'sendLong' for bot to relay to chat.
  * Receives AI callback via constructor (no direct aiController import).
+ *
+ * AI-backed games (trivia, adventure) retry inside their managers until the AI gives a
+ * usable reply; chat sees one "⏳" message if that takes longer than usual, and an
+ * apology only if the narrator stays silent for the whole retry window.
  */
 export class GameController extends EventEmitter {
-  constructor({ generateGameContent, groqConfig, lore, adventureConfig }) {
+  /**
+   * @param {object} deps
+   * @param {object} [deps.adventureConfig] - { votingTimeMs, maxRounds }
+   * @param {object} [deps.retry] - retryUntil overrides for the AI-backed games
+   */
+  constructor({ generateGameContent, groqConfig, lore, adventureConfig, retry }) {
     super();
     this.generateGameContent = generateGameContent;
     this.metrics = null;
-    this.pollManager = new PollManager();
-    this.triviaManager = new TriviaManager(groqConfig);
-    this.adventureManager = new AdventureManager(groqConfig, lore);
-    this.surviveManager = new SurviveManager();
     this.adventureConfig = adventureConfig || {};
+    this.pollManager = new PollManager();
+    this.triviaManager = new TriviaManager(groqConfig, { retry });
+    this.adventureManager = new AdventureManager(groqConfig, lore, {
+      maxRounds: this.adventureConfig.maxRounds, retry
+    });
+    this.surviveManager = new SurviveManager();
+  }
+
+  get _votingMs() { return this.adventureConfig.votingTimeMs || DEFAULT_VOTING_MS; }
+
+  /** Run an async handler without letting a rejection escape as an unhandledRejection. */
+  _run(label, promise) {
+    promise.catch(err => log('error', `${label} failed: ${err.stack || err.message}`));
   }
 
   setMetrics(metrics) { this.metrics = metrics; }
@@ -43,7 +64,7 @@ export class GameController extends EventEmitter {
     }
     if (lower.startsWith('!trivia')) {
       const topic = message.slice('!trivia'.length).trim() || null;
-      this._handleTrivia(userKey, displayName, topic);
+      this._run('Trivia', this._handleTrivia(userKey, displayName, topic));
       return true;
     }
 
@@ -59,7 +80,7 @@ export class GameController extends EventEmitter {
       return true;
     }
     if (lower.startsWith('!aventura')) {
-      this._handleAdventure(userKey, displayName, message);
+      this._run('Adventure', this._handleAdventure(userKey, displayName, message));
       return true;
     }
 
@@ -111,8 +132,10 @@ export class GameController extends EventEmitter {
   }
 
   async _handleTrivia(userKey, displayName, topic) {
-    if (this.triviaManager.isActive()) { this._send('❌ Ya hay una trivia activa. ¡Responde con !a, !b, !c o !d!'); return; }
-    const result = await this.triviaManager.startTrivia('general', 30000, this.generateGameContent, topic);
+    if (this.triviaManager.isBusy()) { this._send('❌ Ya hay una trivia activa. ¡Responde con !a, !b, !c o !d!'); return; }
+    const result = await this.triviaManager.startTrivia('general', 30000, this.generateGameContent, topic, {
+      onSlow: () => this._send('⏳ Preparando la pregunta, un momento…')
+    });
     if (!result) { this._send('❌ No pude generar la pregunta. Intenta más tarde.'); return; }
     this.metrics?.increment('gamesPlayed');
     this._send(`🧠 TRIVIA: ${result.question}`);
@@ -182,14 +205,21 @@ export class GameController extends EventEmitter {
   async _handleAdventure(userKey, displayName, message) {
     const parts = message.split(/\s+/).slice(1);
     const theme = parts.length === 0 ? 'una aventura épica' : parts.join(' ');
-    if (this.adventureManager.isActive()) { this._send('❌ Ya hay una aventura en curso. ¡Votad con !1, !2, etc!'); return; }
-    const result = await this.adventureManager.startAdventure(theme, this.generateGameContent);
+    if (this.adventureManager.isBusy()) { this._send('❌ Ya hay una aventura en curso. ¡Votad con !1, !2, etc!'); return; }
+    const result = await this.adventureManager.startAdventure(theme, this.generateGameContent, {
+      onSlow: () => this._send('⏳ El narrador está preparando la historia, un momento…')
+    });
     if (!result) { this._send('❌ No pude iniciar la aventura. Intenta más tarde.'); return; }
     this.metrics?.increment('gamesPlayed');
     this._send(`⚔️ AVENTURA: ${result.story}`);
     for (let i = 0; i < result.options.length; i++) this._send(`${i + 1}) ${result.options[i]}`);
-    this._send(`¡Votad con !${Array.from({ length: result.options.length }, (_, i) => i + 1).join(' o !')} en 60 segundos!`);
-    setTimeout(() => this._handleAdventureVotingEnd(), 60000);
+    this._send(`¡Votad con !${Array.from({ length: result.options.length }, (_, i) => i + 1).join(' o !')} en ${Math.round(this._votingMs / 1000)} segundos!`);
+    this._scheduleAdventureVotingEnd();
+  }
+
+  _scheduleAdventureVotingEnd() {
+    this.adventureManager.scheduleVotingEnd(this._votingMs,
+      () => this._run('Adventure vote', this._handleAdventureVotingEnd()));
   }
 
   async _handleAdventureVotingEnd() {
@@ -197,13 +227,21 @@ export class GameController extends EventEmitter {
     const winner = this.adventureManager.getWinningOption();
     if (!winner) { this.adventureManager.cancelAdventure(); this._send('❌ Nadie votó. Aventura cancelada.'); return; }
     this._send(`🗳️ Opción ${winner.option} gana con ${winner.votes} votos: "${winner.text}"`);
-    const continueResult = await this.adventureManager.continueAdventure(winner.text, this.generateGameContent);
-    if (!continueResult) { this.adventureManager.cancelAdventure(); this._send('❌ Error continuando la aventura.'); return; }
+    // The winning choice is held by the manager while it retries; votes are closed meanwhile.
+    const continueResult = await this.adventureManager.continueAdventure(winner.text, this.generateGameContent, {
+      onSlow: () => this._send('⏳ El narrador está pensando cómo sigue la historia, un momento…')
+    });
+    if (!continueResult) {
+      if (!this.adventureManager.isActive()) return; // Cancelled while the narrator was thinking
+      this.adventureManager.cancelAdventure();
+      this._send('❌ El narrador no responde. Aventura cancelada, lo siento.');
+      return;
+    }
     if (continueResult.options) {
       this._send(`⚔️ ${continueResult.story}`);
       for (let i = 0; i < continueResult.options.length; i++) this._send(`${i + 1}) ${continueResult.options[i]}`);
-      this._send('¡Votad de nuevo en 60 segundos!');
-      setTimeout(() => this._handleAdventureVotingEnd(), 60000);
+      this._send(`¡Votad de nuevo en ${Math.round(this._votingMs / 1000)} segundos!`);
+      this._scheduleAdventureVotingEnd();
     } else {
       this._send(`⚰️ FIN DE LA AVENTURA (Ronda ${continueResult.round}):`);
       this._send(continueResult.ending);

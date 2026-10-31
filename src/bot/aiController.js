@@ -172,24 +172,34 @@ export class AiController {
     return Array.isArray(list) && list.length ? list : ['openai/gpt-oss-120b'];
   }
 
-  /** gpt-oss models are reasoning models; without this they burn the whole budget thinking. */
+  /**
+   * gpt-oss models are reasoning models; without reasoning_effort they burn the whole
+   * budget thinking, and their hidden reasoning counts against max_tokens, so they get
+   * the full `maxTokens`. Other models get `nonReasoningMaxTokens`: Groq rejects a
+   * request outright ("Request too large ... OTPM: Limit 1000") when max_tokens
+   * exceeds the model's per-minute output budget, as qwen3.8-27b's is.
+   */
   _requestBody(model, messages) {
-    const { temperature, maxTokens } = this.groqConfig;
-    const body = { model, messages, temperature, max_tokens: maxTokens };
-    if (model.startsWith('openai/gpt-oss')) body.reasoning_effort = 'low';
+    const { temperature, maxTokens, nonReasoningMaxTokens } = this.groqConfig;
+    const reasoning = model.startsWith('openai/gpt-oss');
+    const body = { model, messages, temperature, max_tokens: reasoning ? maxTokens : (nonReasoningMaxTokens ?? maxTokens) };
+    if (reasoning) body.reasoning_effort = 'low';
     return body;
   }
 
   /**
    * Call Groq API with model fallback.
    * @param {Array<{role: string, content: string}>} messages
-   * @param {{ task?: 'chat' | 'games' }} [opts]
+   * @param {{ task?: 'chat' | 'games', bypassCircuit?: boolean }} [opts]
+   *   bypassCircuit: ignore an OPEN circuit and don't count failures toward it. Games
+   *   use it because they retry with their own backoff and must not be blocked by
+   *   failing chat traffic (inactivity messages used to open the circuit mid-adventure).
    */
-  async fetchGroqResponse(messages, { task = 'chat' } = {}) {
+  async fetchGroqResponse(messages, { task = 'chat', bypassCircuit = false } = {}) {
     if (!this.groqConfig) return '';
 
     // Circuit breaker check
-    if (this._circuit.state === 'OPEN') {
+    if (!bypassCircuit && this._circuit.state === 'OPEN') {
       if (Date.now() < this._circuit.openUntil) return null;
       this._circuit.state = 'HALF_OPEN';
       log('info', 'Circuit breaker HALF_OPEN — testing Groq');
@@ -204,22 +214,28 @@ export class AiController {
     for (const model of modelList) {
       try {
         log('debug', `Calling Groq model ${model}`);
+        // The timeout covers the body read too: clearing it once headers arrived let a
+        // stalled body hang the caller forever.
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
-        const response = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify(this._requestBody(model, messages)),
-          signal: controller.signal
-        });
-        clearTimeout(timeout);
+        let payload;
+        try {
+          const response = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+            body: JSON.stringify(this._requestBody(model, messages)),
+            signal: controller.signal
+          });
 
-        if (!response.ok) {
-          const detail = await response.text().catch(() => '');
-          throw Object.assign(new Error(`Groq API ${response.status}`), { detail });
+          if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw Object.assign(new Error(`Groq API ${response.status}`), { detail });
+          }
+
+          payload = await response.json();
+        } finally {
+          clearTimeout(timeout);
         }
-
-        const payload = await response.json();
         const choice = payload?.choices?.[0];
         const text = normalizeWhitespace(choice?.message?.content || '');
         if (!text) {
@@ -245,6 +261,8 @@ export class AiController {
         log('warn', `Groq model ${model} failed: ${err.message}${detail}`);
       }
     }
+    const failure = new Error(`All Groq models failed: ${errors.map(e => `${e.model}: ${e.err.message}`).join('; ')}`);
+    if (bypassCircuit) throw failure;
     this._circuitFailure();
     if (this._circuit.state === 'OPEN') {
       this._circuit.cooldownMs = Math.min(
@@ -253,12 +271,15 @@ export class AiController {
       );
       return null;
     }
-    throw new Error(`All Groq models failed: ${errors.map(e => `${e.model}: ${e.err.message}`).join('; ')}`);
+    throw failure;
   }
 
-  /** Generate game content (used by gameController via callback injection). */
+  /**
+   * Generate game content (used by gameController via callback injection). One pass
+   * over the games models; throws on failure. Retrying is the game managers' job.
+   */
   async generateGameContent(messages) {
-    return this.fetchGroqResponse(messages, { task: 'games' });
+    return this.fetchGroqResponse(messages, { task: 'games', bypassCircuit: true });
   }
 
   /** Extract personality traits and themes from message. */
