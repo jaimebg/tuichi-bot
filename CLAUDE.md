@@ -29,7 +29,7 @@ Bot
 │   └── SurviveManager
 ├── StreamMonitor (EventEmitter: live, offline, categoryChange)
 ├── ChatterPresence (EventEmitter: join, leave -- polls Helix Get Chatters; drives greetings/goodbyes/present list)
-├── CommandRouter (!ayuda / !status / !saluditos; plain class, called directly from Bot._handleMessage)
+├── CommandRouter (!ayuda / !status / !saluditos / !drama; plain class, called directly from Bot._handleMessage)
 ├── Greeter (presence-driven greetings/goodbyes; consumes ChatterPresence's join/leave)
 ├── AmbientResponder (single-word echo, spontaneous replies, auto-triggered media)
 ├── PersonaResponder (@mention / reply-to-bot AI conversational path)

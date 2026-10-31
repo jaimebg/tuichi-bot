@@ -13,7 +13,7 @@ A Node.js Twitch chat bot with AI-powered conversation, interactive chat games, 
 - **Interactive polls** (`!poll`): real-time chat polls; viewers vote with numbered options.
 - **Trivia game** (`!trivia`): AI-generated trivia with 4 multiple-choice options.
 - **Survive game** (`!survive`): multi-round battle royale where players write `!survive` each round to avoid elimination.
-- **Inactivity mentions**: automatic AI-generated messages ribbing inactive users (15+ min silent).
+- **Inactivity mentions**: automatic AI-generated messages ribbing inactive users (15+ min silent). The channel owner can turn them off or back on with `!drama`.
 - **Single-word echo**: randomly repeats single-word messages for engagement.
 - **User memory & profiles**: tracks personality traits, conversation themes, and engagement patterns per user.
 - **Threaded conversations**: maintains context across multiple exchanges using Twitch replies.
@@ -142,6 +142,7 @@ All in `resources/`. `src/config.js` resolves each one by looking for the real f
 | `@<bot_username> <message>`, or a reply to the bot | Everyone | Triggers an AI (Groq) conversational response |
 | `!status` | Channel owner only | Bot health snapshot: chat/DB status, uptime, AI circuit-breaker state, memory usage, message counters |
 | `!saluditos` | Channel owner only | Toggles greetings/goodbyes on or off |
+| `!drama` | Channel owner only | Toggles the inactivity messages (the bot "missing" silent viewers) on or off |
 
 "Channel owner only" commands are gated on the account configured in `TWITCH_CHANNEL`, not a hardcoded name — so on any deployment, only that channel's owner account can run them.
 
@@ -166,7 +167,7 @@ src/
     bot.js                  Central orchestrator wiring all modules together via events
     aiController.js         AI response generation via Groq, with circuit breaker
     chatHandler.js          @twurple/chat wrapper (send queue, EventEmitter)
-    commandRouter.js        !ayuda / !status / !saluditos
+    commandRouter.js        !ayuda / !status / !saluditos / !drama
     gameController.js       Routes game commands (!poll, !trivia, !aventura, !survive)
     greeter.js              Presence-driven greetings and goodbyes
     ambientResponder.js     Single-word echo, spontaneous replies, auto-triggered media

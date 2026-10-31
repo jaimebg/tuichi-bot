@@ -154,18 +154,19 @@ export class Bot {
       greetCooldownMs: config.presence.greetCooldownMs,
       inactivityTracker: this.inactivityTracker
     });
-    // Owner-only commands (!status, !saluditos) are gated on the configured channel,
+    // Owner-only commands (!status, !saluditos, !drama) are gated on the configured channel,
     // not a hardcoded name, so any deployment's channel owner can use them.
     this.ownerKey = config.twitch.channel.toLowerCase().replace(/^#/, '');
 
     // Production modules
     this.metrics = new MetricsCollector();
 
-    // Standalone chat commands: !ayuda (everyone), !status/!saluditos (owner-only)
+    // Standalone chat commands: !ayuda (everyone), !status/!saluditos/!drama (owner-only)
     this.commandRouter = new CommandRouter({
       chat: this.chat, config, ownerKey: this.ownerKey,
       db: this.db, metrics: this.metrics, ai: this.ai,
-      streamMonitor: this.streamMonitor, greeter: this.greeter
+      streamMonitor: this.streamMonitor, greeter: this.greeter,
+      inactivityTracker: this.inactivityTracker
     });
 
     // @mentions and replies-to-bot: the AI-driven conversational path
@@ -321,7 +322,7 @@ export class Bot {
     this.metrics.increment('messagesReceived');
     this.inactivityTracker.updateActivity(userKey, displayName);
 
-    // Standalone commands: !ayuda (everyone), !status/!saluditos (owner only)
+    // Standalone commands: !ayuda (everyone), !status/!saluditos/!drama (owner only)
     if (this.commandRouter.handle(userKey, message)) return;
 
     // Intelligence extraction
@@ -390,12 +391,15 @@ export class Bot {
     // returning viewers aren't re-greeted across restarts.
     this.greeter.pruneGreeted(Date.now() - this.config.presence.greetCooldownMs);
     this.db.state.set('greetingsEnabled', String(this.greeter.isEnabled()));
+    this.db.state.set('inactivityShameEnabled', String(this.inactivityTracker.isEnabled()));
     this.db.state.set('greetedUsers', JSON.stringify(Object.fromEntries(this.greeter.greetedUsers)));
     log('debug', 'Data saved');
   }
   _loadBotState() {
     const ge = this.db.state.get('greetingsEnabled');
     if (ge !== null) this.greeter.setEnabled(ge === 'true');
+    const se = this.db.state.get('inactivityShameEnabled');
+    if (se !== null) this.inactivityTracker.setEnabled(se === 'true');
     const gu = this.db.state.get('greetedUsers');
     if (gu) {
       try { this.greeter.loadGreeted(JSON.parse(gu)); } catch { /* ignore corrupt data */ }

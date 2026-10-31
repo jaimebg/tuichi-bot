@@ -13,7 +13,13 @@ export class InactivityTracker {
         this.minTimeBeweenShames = 30 * 60 * 1000;
         this.lastCheckTime = Date.now();
         this.ignoredUsers = ignoredUsers;
+        // Toggled by the owner-only `!drama` command and persisted in bot_state.
+        // Activity keeps being tracked while disabled; only candidates are suppressed.
+        this.enabled = true;
     }
+
+    setEnabled(enabled) { this.enabled = !!enabled; }
+    isEnabled() { return this.enabled; }
 
     updateActivity(userKey, displayName) {
         this.userLastActivity.set(userKey, {
@@ -42,6 +48,9 @@ export class InactivityTracker {
     }
 
     getShameCandidate() {
+        if (!this.enabled) {
+            return null;
+        }
         const inactive = this.getInactiveUsers();
         if (inactive.length === 0) {
             return null;

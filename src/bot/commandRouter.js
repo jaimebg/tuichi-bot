@@ -3,8 +3,8 @@ import { log } from '../logger.js';
 /**
  * Routes the small set of standalone chat commands that don't belong to a
  * game (GameController) or the AI/persona path: `!ayuda` (help, open to
- * everyone) and the owner-only diagnostics/toggle pair `!status` /
- * `!saluditos`.
+ * everyone) and the owner-only diagnostics/toggles `!status`,
+ * `!saluditos` (greetings/goodbyes) and `!drama` (inactivity "shame" messages).
  *
  * `handle()` returns true when it consumed the message — the same contract
  * as `gameController.handleCommand(...)` — so the caller (Bot._handleMessage)
@@ -15,7 +15,7 @@ import { log } from '../logger.js';
  * already owns that derivation and other modules key off the same value.
  */
 export class CommandRouter {
-  constructor({ chat, config, ownerKey, db, metrics, ai, streamMonitor, greeter }) {
+  constructor({ chat, config, ownerKey, db, metrics, ai, streamMonitor, greeter, inactivityTracker }) {
     this.chat = chat;
     this.config = config;
     this.ownerKey = ownerKey;
@@ -24,6 +24,7 @@ export class CommandRouter {
     this.ai = ai;
     this.streamMonitor = streamMonitor;
     this.greeter = greeter;
+    this.inactivityTracker = inactivityTracker;
   }
 
   /** The `!ayuda` command list text, with `@botUsername` interpolated. */
@@ -49,6 +50,10 @@ export class CommandRouter {
     }
     if (message === '!saluditos' && userKey === this.ownerKey) {
       this._handleSaluditos();
+      return true;
+    }
+    if (message === '!drama' && userKey === this.ownerKey) {
+      this._handleDrama();
       return true;
     }
     return false;
@@ -82,5 +87,11 @@ export class CommandRouter {
     this.greeter.setEnabled(!this.greeter.isEnabled());
     this.chat.sendMessage(`Saludos ${this.greeter.isEnabled() ? 'activados' : 'desactivados'}`)
       .catch(err => log('warn', `Failed to send saluditos toggle: ${err.message}`));
+  }
+
+  _handleDrama() {
+    this.inactivityTracker.setEnabled(!this.inactivityTracker.isEnabled());
+    this.chat.sendMessage(`Dramas por inactividad ${this.inactivityTracker.isEnabled() ? 'activados' : 'desactivados'}`)
+      .catch(err => log('warn', `Failed to send drama toggle: ${err.message}`));
   }
 }

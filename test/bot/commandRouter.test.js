@@ -23,6 +23,7 @@ function makeRouter(overrides = {}) {
   const calls = [];
   const db = new Database(':memory:');
   let enabled = true;
+  let shameEnabled = true;
   const router = new CommandRouter({
     chat: {
       sendMessage: (m) => { calls.push({ method: 'sendMessage', text: m }); sent.push(m); return Promise.resolve(); },
@@ -40,7 +41,8 @@ function makeRouter(overrides = {}) {
     },
     ai: { getCircuitState: () => 'CLOSED', ...overrides.ai },
     streamMonitor: { isOnline: true },
-    greeter: { isEnabled: () => enabled, setEnabled: (v) => { enabled = v; } }
+    greeter: { isEnabled: () => enabled, setEnabled: (v) => { enabled = v; } },
+    inactivityTracker: { isEnabled: () => shameEnabled, setEnabled: (v) => { shameEnabled = v; } }
   });
   return { router, sent, calls, db };
 }
@@ -149,6 +151,25 @@ describe('CommandRouter', () => {
   it('!saluditos se ignora para quien no es owner', () => {
     const { router, sent, db } = makeRouter();
     assert.equal(router.handle('otra', '!saluditos'), false);
+    assert.equal(sent.length, 0);
+    db.close();
+  });
+
+  it('!drama alterna los mensajes de inactividad sin tocar los saludos', () => {
+    const { router, sent, db } = makeRouter();
+    assert.equal(router.handle('micanal', '!drama'), true);
+    assert.ok(sent[0].includes('desactivados'));
+    router.handle('micanal', '!drama');
+    assert.ok(sent[1].includes('activados') && !sent[1].includes('desactivados'));
+    // !saluditos still starts from its own (enabled) state: the toggles are independent
+    router.handle('micanal', '!saluditos');
+    assert.ok(sent[2].startsWith('Saludos desactivados'));
+    db.close();
+  });
+
+  it('!drama se ignora para quien no es owner', () => {
+    const { router, sent, db } = makeRouter();
+    assert.equal(router.handle('otra', '!drama'), false);
     assert.equal(sent.length, 0);
     db.close();
   });
