@@ -8,6 +8,7 @@ data/*
 !data/.gitkeep
 resources/users/
 docs/superpowers/
+.superpowers/
 resources/greetings.txt
 resources/goodbyes.txt
 resources/persona.txt
