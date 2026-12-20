@@ -178,6 +178,7 @@ scripts/
   addRewards.js             Sync channel point rewards to Twitch
   migrateData.js           One-time legacy-JSON-to-SQLite migration
   deploy.sh                Push-to-VPS deploy with health verification
+  tuichi-deploy.sh         Server-side deploy command (pull, install, restart); the CI key is restricted to it
   backup-db.sh             Crontab fallback for daily SQLite backup
   setup-vps.sh             One-time VPS provisioning
 test/                       Automated tests (node:test), mirroring src/
@@ -190,11 +191,13 @@ data/                       SQLite database and backups (created on first run)
 ### Quick setup
 
 ```bash
-# On the VPS
+# On the VPS, as a sudo-capable user
 ./scripts/setup-vps.sh
-# Edit .env with your credentials
+# Create /opt/tuichi-bot/.env with your credentials (owner tuichi, mode 600)
 sudo systemctl start tuichi-bot
 ```
+
+The bot is installed in `/opt/tuichi-bot` and runs as a dedicated unprivileged user (`tuichi`, no login shell, no sudo). The unit sandboxes it (`ProtectSystem=strict`): the only path it can write is `data/`.
 
 ### systemd management
 
@@ -226,7 +229,39 @@ curl -X POST -H "Authorization: Bearer <KEY>" \
 VPS_HOST=your-vps-host ./scripts/deploy.sh
 ```
 
-Runs tests locally, pulls on the VPS, restarts the service, and verifies health.
+Runs tests locally, then runs `/usr/local/bin/tuichi-deploy` on the VPS (a copy of `scripts/tuichi-deploy.sh`: pull as the service user, install dependencies, restart) and verifies health.
+
+CI deploys the same way on every push to `main`. Restrict its SSH key to that command in the login user's `~/.ssh/authorized_keys`, so a leaked key can trigger a deploy of `main` and nothing else:
+
+```
+restrict,command="/usr/local/bin/tuichi-deploy" ssh-ed25519 AAAA... github-actions-tuichi
+```
+
+### Reverse proxy (HTTPS)
+
+The overlay (`:8910`) and the health/REST server (`:9090`) speak plain HTTP and listen on every interface. To use the overlay from another machine, keep both ports closed in the firewall and publish them through a TLS reverse proxy. With nginx:
+
+```nginx
+server {
+    server_name bot.example.com;   # add TLS with certbot --nginx
+
+    location = /health  { proxy_pass http://127.0.0.1:9090; }
+    location = /metrics { proxy_pass http://127.0.0.1:9090; }
+    location /api/      { proxy_pass http://127.0.0.1:9090; }
+
+    # Overlay and its /events stream (Server-Sent Events: no buffering, long-lived)
+    location / {
+        proxy_pass http://127.0.0.1:8910;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+The OBS browser source is then `https://bot.example.com/overlay`.
 
 ### Backups
 
@@ -239,7 +274,7 @@ The SQLite database is backed up automatically:
 - **Bot exits on startup** — check that all required `.env` variables are set; the bot prints which ones are missing.
 - **Resource file errors on startup** — the error names the missing files under `resources/`. See [Resource files](#resource-files) above; the fix is to add the real file or restore its `.example` template.
 - **No AI replies** — verify `GROQ_API_KEY` is valid; check logs for API errors. A `Groq returned empty response (finish_reason=length, ...)` warning with `reasoning_tokens` close to `completion_tokens` means a reasoning model (gpt-oss) spent the whole `max_tokens` budget thinking; the bot sends `reasoning_effort: low` to those models and keeps 2048 tokens of headroom. A `model_not_found` 404 means Groq retired the model: update the per-task lists in `src/config.js` (`groq.models.chat` / `groq.models.games`; each Groq model has its own rate limit, so chat and games are routed to different ones).
-- **Overlay not showing** — open `http://localhost:8910/overlay` in OBS/browser source; verify rewards are mapped in `resources/mediaRewards.json`.
+- **Overlay not showing** — open `http://localhost:8910/overlay` in OBS/browser source (or the proxied URL, see [Reverse proxy](#reverse-proxy-https)); verify rewards are mapped in `resources/mediaRewards.json`.
 - **Token refresh errors** — verify `TWITCH_REFRESH_TOKEN`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET` are correct.
 - **EventSub 429 errors** — rate limiting from rapid reconnections; the bot backs off automatically, wait and it will reconnect.
 - **Circuit breaker open** — the Groq API had 3+ consecutive failures; the bot auto-recovers after a 1–5 min cooldown. Check `/metrics` for details. Only chat replies stop while it is open; `!trivia` and `!aventura` keep trying.

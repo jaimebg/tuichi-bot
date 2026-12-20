@@ -1,16 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 VPS_HOST="${VPS_HOST:-tuichi-vps}"
-VPS_PATH="${VPS_PATH:-/home/opc/tuichi-bot}"
 
 echo "=== Running tests locally ==="
 npm test
 
 echo "=== Deploying to $VPS_HOST ==="
-ssh "$VPS_HOST" "cd $VPS_PATH && git pull && npm install --production"
-
-echo "=== Restarting service ==="
-ssh "$VPS_HOST" "sudo systemctl restart tuichi-bot"
+# The server-side command (scripts/tuichi-deploy.sh) pulls origin/main as the service user,
+# installs dependencies and restarts the service.
+ssh "$VPS_HOST" /usr/local/bin/tuichi-deploy
 
 echo "=== Verifying health ==="
 sleep 3

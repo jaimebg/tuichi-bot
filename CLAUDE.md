@@ -63,7 +63,7 @@ Bot
 
 ### Production (VPS)
 
-- systemd service: `tuichi-bot.service` -- auto-restart, watchdog, memory limits (768M).
+- systemd service: `tuichi-bot.service` -- auto-restart, watchdog, memory limits (768M). Runs from `/opt/tuichi-bot` as the unprivileged user `tuichi`, sandboxed (`ProtectSystem=strict`): `data/` is the only writable path, so anything new the bot writes must live there.
 - Health server on port 9090: `/health`, `/metrics`, `/api/status`, `/api/users`, `/api/say`.
 - Circuit breaker on Groq API: 3 failures -> OPEN (1-5 min backoff) -> HALF_OPEN -> CLOSED. Chat traffic only: `generateGameContent` passes `bypassCircuit: true`, which ignores an OPEN circuit and throws instead of counting failures. On 2026-10-21 an adventure died because failing inactivity messages kept the circuit cycling and the continuation got `null` without ever calling Groq.
 - AI-backed games (trivia, adventure) retry through `retryUntil()` (`src/utils/retry.js`): the attempt calls the AI *and* validates the reply (`parseScene`/`parseEnding`/`parseTrivia` return `null` for unusable JSON), with backoff 2 s -> 30 s and a 10 min ceiling. `onSlow` fires once after 15 s and the GameController sends a "⏳" message. Managers hold a `generating` flag (exposed with `isBusy()`, so a second `!aventura`/`!trivia` during generation is refused) and an `epoch` bumped by cancel, which makes in-flight results stale. An adventure round's state (round, choice history, options) only changes once a scene parses; votes are refused while `phase === 'generating'`. Parse the JSON *before* clamping: clamping the raw reply to 600 chars used to cut long JSON and drop the adventure into "Avanzar / Investigar / Huir" generic options.
@@ -74,7 +74,7 @@ Bot
 - EventSub `session_reconnect`: the old socket stays open until the new one gets `session_welcome` (Twitch carries subscriptions over and closes the old one). Closing it first made Twitch reject the reconnect URL with 4007 and forced a full re-subscribe with a ~6 s event gap on every Twitch-initiated reconnect. `_handleSocketClose`/`_handleMessage` ignore sockets that aren't the current one.
 - Scheduled tasks via `Scheduler` module (replaces manual setInterval).
 - Daily SQLite backup to `data/backups/` (7-day retention).
-- Deploy: `scripts/deploy.sh` (test -> git pull -> restart -> health check).
+- Deploy: `scripts/deploy.sh` (test -> server-side `tuichi-deploy` -> health check). `scripts/tuichi-deploy.sh` is installed on the VPS as `/usr/local/bin/tuichi-deploy` and is the only thing the CI SSH key may run (`command=` in authorized_keys): it pulls `main` and runs `npm install` as `tuichi`, then restarts the service. Changing the deploy steps means changing that script *and* reinstalling it on the VPS.
 - Sync rewards to Twitch: `scripts/addRewards.js` (creates/deletes rewards based on `sync_to_twitch` flag in `mediaRewards.json`).
 
 ## Conventions
