@@ -1,6 +1,6 @@
 # tuichi-bot.service
-# Copy to /etc/systemd/system/tuichi-bot.service
-# Then: sudo systemctl daemon-reload && sudo systemctl enable tuichi-bot
+# Installed by scripts/setup-vps.sh as /etc/systemd/system/tuichi-bot.service.
+# The bot runs from /opt/tuichi-bot as the dedicated unprivileged user `tuichi` (no sudo).
 [Unit]
 Description=Tuichi Bot - Twitch Chat Bot
 After=network-online.target
@@ -9,8 +9,9 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=all
-User=ubuntu
-WorkingDirectory=/home/ubuntu/tuichi-bot
+User=tuichi
+Group=tuichi
+WorkingDirectory=/opt/tuichi-bot
 ExecStart=/usr/bin/node --env-file=.env src/index.js
 Restart=always
 RestartSec=5
@@ -20,6 +21,13 @@ CPUQuota=80%
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=tuichi-bot
+# Sandbox: no privilege escalation, and the whole filesystem is read-only except data/
+# (the SQLite database and its backups), which is the only place the bot writes.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tuichi-bot/data
 
 [Install]
 WantedBy=multi-user.target

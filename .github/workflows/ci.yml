@@ -41,7 +41,11 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-          ssh "$VPS_USER@$VPS_HOST" "cd ~/tuichi-bot && git pull && npm install --production && sudo systemctl restart tuichi-bot"
+          # This key is restricted on the VPS to scripts/tuichi-deploy.sh (authorized_keys
+          # `command=`), so the words sent here are not executed: they only tell a deploy
+          # from a health check. The deploy pulls origin/main as the service user,
+          # installs dependencies and restarts the service.
+          ssh "$VPS_USER@$VPS_HOST" deploy
 
           sleep 3
-          ssh "$VPS_USER@$VPS_HOST" "curl -sf http://localhost:9090/health && echo ' OK' || echo ' HEALTH CHECK FAILED'"
+          ssh "$VPS_USER@$VPS_HOST" health
